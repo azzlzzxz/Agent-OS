@@ -20,6 +20,7 @@ export type SessionStatus = "creating" | "active" | "idle" | "closed";
 
 export interface Session {
   id: string; //  Agent OS 自己的会话 ID
+  botId: string; // bot ID
   threadId: string; // 负责找到飞书话题
   chatId: string; // 划定群聊范围
   cliId: CliId; // 记录以后交给哪个执行引擎，比如 Claude Code 或者 Codex。
@@ -57,8 +58,8 @@ function topicIdOf(message: MessageAddress): string {
   return message.threadId || message.rootId || message.messageId;
 }
 
-function sessionKey(chatId: string, threadId: string): string {
-  return `${chatId}:${threadId}`;
+function sessionKey(botId: string, chatId: string, threadId: string): string {
+  return `${botId}:${chatId}:${threadId}`;
 }
 
 export class SessionManager {
@@ -93,15 +94,17 @@ export class SessionManager {
   async resolve(
     message: MessageAddress,
     cliId: CliId = 'claude',
+      botId = "default",
   ): Promise<ResolvedSession> {
     const threadId = topicIdOf(message);
-    const key = sessionKey(message.chatId, threadId);
+    const key = sessionKey(botId, message.chatId, threadId);
     const existing = this.sessions.get(key);
     if (existing) return { session: existing, isNew: false };
 
     const now = this.now().toISOString();
     const session: Session = {
       id: this.createId(),
+      botId,
       threadId,
       chatId: message.chatId,
       cliId,
@@ -139,7 +142,7 @@ export class SessionManager {
       updatedAt: this.now().toISOString(),
     };
     
-    const key = sessionKey(updated.chatId, updated.threadId);
+    const key = sessionKey(updated.botId, updated.chatId, updated.threadId);
     this.sessions.set(key, updated);
     try {
       await this.persist();
@@ -160,7 +163,10 @@ export class SessionManager {
     const manager = new SessionManager(options);
     const restored = await options.store?.load() ?? [];
     for (const session of restored) {
-      manager.sessions.set(sessionKey(session.chatId, session.threadId), session);
+      manager.sessions.set(
+        sessionKey(session.botId, session.chatId, session.threadId),
+        session,
+      );
     }
     return manager;
   }
@@ -191,7 +197,7 @@ export class SessionManager {
       cliSessionId,
       updatedAt: this.now().toISOString(),
     };
-    const key = sessionKey(updated.chatId, updated.threadId);
+    const key = sessionKey(updated.botId, updated.chatId, updated.threadId);
     this.sessions.set(key, updated);
 
     try {
