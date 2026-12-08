@@ -86,9 +86,14 @@ export class SessionManager {
   /**
    * 解析消息并获取会话
    * @param message 消息地址
+   * @param cliId CLI ID
    * @returns 会话和是否新创建的标志
+   * 一个话题创建时选定引擎，之后始终沿用。
    */
-  async resolve(message: MessageAddress): Promise<ResolvedSession> {
+  async resolve(
+    message: MessageAddress,
+    cliId: CliId = 'claude',
+  ): Promise<ResolvedSession> {
     const threadId = topicIdOf(message);
     const key = sessionKey(message.chatId, threadId);
     const existing = this.sessions.get(key);
@@ -99,11 +104,12 @@ export class SessionManager {
       id: this.createId(),
       threadId,
       chatId: message.chatId,
-      cliId: "claude",
+      cliId,
       status: "creating",
       createdAt: now,
       updatedAt: now,
     };
+
     this.sessions.set(key, session);
     try {
       await this.persist();

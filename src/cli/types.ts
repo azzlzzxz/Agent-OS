@@ -1,4 +1,4 @@
-export type CliId = "claude";
+export type CliId = "claude" | "codex";
 
 export type CliPromptInput = "argument" | "stdin";
 
@@ -30,6 +30,7 @@ export type CliEvent =
     }
   | { type: "tool_end"; toolUseId: string; failed: boolean }
   | { type: "context"; usedTokens: number }
+  | { type: "stats"; stats: CliRunStats }
   | { type: "result"; answer: string; sessionId?: string; stats?: CliRunStats }
   | { type: "error"; message: string; sessionId?: string };
 
@@ -43,8 +44,8 @@ export interface CliAdapter {
   readonly id: CliId;
   readonly command: string;
   readonly displayName: string;
-  buildArgs(prompt: string): string[];
-  buildResumeArgs(prompt: string, sessionId: string): string[];
+  buildArgs(prompt: string, promptInput: CliPromptInput): string[];
+  buildResumeArgs(prompt: string, sessionId: string, promptInput: CliPromptInput): string[];
   parseEvents(line: string): CliEvent[];
 }
 

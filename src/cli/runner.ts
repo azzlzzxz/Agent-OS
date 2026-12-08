@@ -1,5 +1,6 @@
 import { createInterface } from "node:readline";
 import type { CliAdapter, CliEvent, CliRunResult } from "./types.js";
+import { promptInputForPlatform } from "./types.js";
 import { killCli, spawnCli } from "./spawn-cli.js";
 
 const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000;
@@ -24,9 +25,11 @@ export function runCli(options: RunCliOptions): Promise<CliRunResult> {
     timeoutMs = DEFAULT_TIMEOUT_MS,
     onEvent,
   } = options;
+  // Windows 下 prompt 走 stdin（规避 cmd 转义/乱码），其他平台直接作为命令行参数。
+  const promptInput = promptInputForPlatform(process.platform);
   const args = sessionId
-    ? adapter.buildResumeArgs(prompt, sessionId)
-    : adapter.buildArgs(prompt);
+    ? adapter.buildResumeArgs(prompt, sessionId, promptInput)
+    : adapter.buildArgs(prompt, promptInput);
 
   return new Promise((resolve, reject) => {
     const child = spawnCli(adapter.command, args, {
@@ -36,6 +39,8 @@ export function runCli(options: RunCliOptions): Promise<CliRunResult> {
     });
     const lines = createInterface({ input: child.stdout });
     let observedSessionId = sessionId;
+    let observedAnswer: string | undefined;
+    let observedStats: CliRunResult["stats"];
     let finalResult: CliRunResult | undefined;
     let resultError: Error | undefined;
     let stderr = "";
@@ -65,11 +70,21 @@ export function runCli(options: RunCliOptions): Promise<CliRunResult> {
           resultError = new Error(event.message);
           continue;
         }
+        if (event.type === "stats") {
+          observedStats = event.stats;
+          if (finalResult && !finalResult.stats) {
+            finalResult.stats = event.stats;
+          }
+          continue;
+        }
         if (event.type === "result") {
+          if (event.answer) observedAnswer = event.answer;
+          if (event.stats) observedStats = event.stats;
+          if (!observedAnswer) continue;
           finalResult = {
-            answer: event.answer,
+            answer: observedAnswer,
             sessionId: event.sessionId ?? observedSessionId,
-            ...(event.stats ? { stats: event.stats } : {}),
+            ...(observedStats ? { stats: observedStats } : {}),
           };
         }
       }
@@ -108,6 +123,10 @@ export function runCli(options: RunCliOptions): Promise<CliRunResult> {
       if (!finalResult) {
         return fail(new Error(`${adapter.displayName} 没有返回最终结果`));
       }
+      if (finalResult && observedStats && !finalResult.stats) {
+        finalResult.stats = observedStats;
+      }
+
       settled = true;
       finish();
       resolve(finalResult);
