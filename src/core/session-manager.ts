@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { SessionStore } from "./session-store.js";
+import type { CliId } from "../cli/types.js";
 
 export interface SessionManagerOptions {
   now?: () => Date;
@@ -7,8 +8,6 @@ export interface SessionManagerOptions {
   store?: SessionStore;
 }
 
-
-export type CliId = "claude";
 
 /**
  * 会话状态枚举
@@ -24,6 +23,7 @@ export interface Session {
   threadId: string; // 负责找到飞书话题
   chatId: string; // 划定群聊范围
   cliId: CliId; // 记录以后交给哪个执行引擎，比如 Claude Code 或者 Codex。
+  cliSessionId?: string; // 记录 CLI 会话 ID
   status: SessionStatus;
   createdAt: string;
   updatedAt: string;
@@ -83,6 +83,11 @@ export class SessionManager {
     );
   }
 
+  /**
+   * 解析消息并获取会话
+   * @param message 消息地址
+   * @returns 会话和是否新创建的标志
+   */
   async resolve(message: MessageAddress): Promise<ResolvedSession> {
     const threadId = topicIdOf(message);
     const key = sessionKey(message.chatId, threadId);
@@ -108,7 +113,13 @@ export class SessionManager {
     }
     return { session, isNew: true };
   }
-
+  
+  /**
+   * 转换会话状态
+   * @param sessionId Agent OS 会话 ID
+   * @param nextStatus 下一个状态
+   * @returns 更新后的会话
+   */
   async transition(sessionId: string, nextStatus: SessionStatus): Promise<Session> {
     const current = this.get(sessionId);
     if (!current) throw new Error(`会话不存在: ${sessionId}`);
@@ -134,6 +145,11 @@ export class SessionManager {
 
   }
 
+  /**
+   * 从存储中加载会话管理器
+   * @param options 会话管理器选项
+   * @returns 会话管理器实例
+   */
   static async open(options: SessionManagerOptions = {}): Promise<SessionManager> {
     const manager = new SessionManager(options);
     const restored = await options.store?.load() ?? [];
@@ -143,8 +159,43 @@ export class SessionManager {
     return manager;
   }
 
+  /**
+   * 持久化会话列表
+   */
   private async persist(): Promise<void> {
     await this.store?.save([...this.sessions.values()]);
+  }
+
+  /**
+   * 设置 CLI 会话 ID
+   * @param sessionId Agent OS 会话 ID
+   * @param cliSessionId CLI 会话 ID
+   * @returns 更新后的会话
+   */
+  async setCliSessionId(
+    sessionId: string,
+    cliSessionId: string,
+  ): Promise<Session> {
+    const current = this.get(sessionId);
+    if (!current) throw new Error(`会话不存在: ${sessionId}`);
+    if (!cliSessionId) throw new Error("CLI 会话 ID 不能为空");
+
+    const updated: Session = {
+      ...current,
+      cliSessionId,
+      updatedAt: this.now().toISOString(),
+    };
+    const key = sessionKey(updated.chatId, updated.threadId);
+    this.sessions.set(key, updated);
+
+    try {
+      await this.persist();
+    } catch (error) {
+      if (this.sessions.get(key) === updated) this.sessions.set(key, current);
+      throw error;
+    }
+
+    return updated;
   }
 
 }
