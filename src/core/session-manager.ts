@@ -25,6 +25,7 @@ export interface Session {
   chatId: string; // 划定群聊范围
   cliId: CliId; // 记录以后交给哪个执行引擎，比如 Claude Code 或者 Codex。
   cliSessionId?: string; // 记录 CLI 会话 ID
+  workspaceDir: string; // CLI 执行时的工作目录（绝对路径），可通过 /cd 按话题切换
   status: SessionStatus;
   createdAt: string;
   updatedAt: string;
@@ -48,7 +49,8 @@ export interface SessionManagerOptions {
 }
 
 const ALLOWED_TRANSITIONS: Record<SessionStatus, SessionStatus[]> = {
-  creating: ["active", "closed"],
+  // creating → idle：新话题的第一条消息是斜杠命令（如 /cd），不执行任务，直接进入可追问状态
+  creating: ["active", "idle", "closed"],
   active: ["idle", "closed"],
   idle: ["active", "closed"],
   closed: [],
@@ -88,13 +90,16 @@ export class SessionManager {
    * 解析消息并获取会话
    * @param message 消息地址
    * @param cliId CLI ID
+   * @param botId 处理该消息的 bot ID
+   * @param workspaceDir 新建会话时使用的工作目录，已有会话忽略此参数
    * @returns 会话和是否新创建的标志
    * 一个话题创建时选定引擎，之后始终沿用。
    */
   async resolve(
     message: MessageAddress,
     cliId: CliId = 'claude',
-      botId = "default",
+    botId = "default",
+    workspaceDir = process.cwd(),
   ): Promise<ResolvedSession> {
     const threadId = topicIdOf(message);
     const key = sessionKey(botId, message.chatId, threadId);
@@ -108,6 +113,7 @@ export class SessionManager {
       threadId,
       chatId: message.chatId,
       cliId,
+      workspaceDir,
       status: "creating",
       createdAt: now,
       updatedAt: now,
@@ -209,6 +215,43 @@ export class SessionManager {
 
     return updated;
   }
+
+  /**
+   * 切换会话的工作目录
+   * 目录变化时会丢弃旧的 CLI 会话 ID：CLI 会话与启动目录绑定，
+   * 换目录后无法 resume，下一条任务会在新目录下新建 CLI 会话。
+   * @param sessionId Agent OS 会话 ID
+   * @param workspaceDir 新的工作目录（调用方需先校验存在）
+   * @returns 更新后的会话；目录未变化时原样返回，不触发持久化
+   */
+  async setWorkspaceDir(
+    sessionId: string,
+    workspaceDir: string,
+  ): Promise<Session> {
+    const current = this.get(sessionId);
+    if (!current) throw new Error(`会话不存在: ${sessionId}`);
+    if (!workspaceDir) throw new Error('工作目录不能为空');
+    if (current.workspaceDir === workspaceDir) return current;
+
+    // 解构剔除 cliSessionId，让下一轮任务重新建立 CLI 会话
+    const { cliSessionId: _previousCliSessionId, ...rest } = current;
+    const updated: Session = {
+      ...rest,
+      workspaceDir,
+      updatedAt: this.now().toISOString(),
+    };
+    const key = sessionKey(updated.botId, updated.chatId, updated.threadId);
+    this.sessions.set(key, updated);
+    try {
+      await this.persist();
+    } catch (error) {
+      // 持久化失败则回滚内存状态（仅当期间没有被其他更新覆盖）
+      if (this.sessions.get(key) === updated) this.sessions.set(key, current);
+      throw error;
+    }
+    return updated;
+  }
+
 
 }
 

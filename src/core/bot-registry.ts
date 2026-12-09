@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { z } from "zod";
 import type { CliId } from "../cli/types.js";
+import { resolveWorkspacePath } from './workspace.js';
 
 export interface BotConfig {
   id: string;
@@ -8,6 +9,7 @@ export interface BotConfig {
   appSecret: string;
   defaultCliId: CliId;
   systemPrompt: string;
+  workspaceDir: string; // 已解析的绝对路径，作为该 bot 新话题的默认工作目录
 }
 
 type Environment = Record<string, string | undefined>;
@@ -22,6 +24,8 @@ const BotSchema = z.object({
   appIdEnv: z.string().regex(/^[A-Z_][A-Z0-9_]*$/),
   appSecretEnv: z.string().regex(/^[A-Z_][A-Z0-9_]*$/),
   defaultCli: z.enum(["claude", "codex"]),
+  // 可选，相对路径基于 parseBotConfigs 的 baseDirectory 解析
+  workspace: z.string().trim().min(1).optional(),
   systemPrompt: z.string().trim().optional().default(""),
   enabled: z.boolean().optional().default(true),
 });
@@ -30,7 +34,18 @@ const BotConfigFileSchema = z.object({
   bots: z.array(BotSchema).min(1),
 });
 
-export function parseBotConfigs(input: unknown, env: Environment): BotConfig[] {
+/**
+ * 校验 bot 配置并补全凭证、工作目录
+ * @param input bots.json 的原始内容
+ * @param env 环境变量（读取凭证和默认工作目录）
+ * @param baseDirectory 相对工作目录的解析基准，默认当前进程目录
+ * @returns 已启用的 bot 配置
+ */
+export function parseBotConfigs(
+  input: unknown,
+  env: Environment,
+  baseDirectory = process.cwd(),
+): BotConfig[] {
   const parsed = BotConfigFileSchema.parse(input);
   const ids = new Set<string>();
   for (const bot of parsed.bots) {
@@ -55,6 +70,11 @@ export function parseBotConfigs(input: unknown, env: Environment): BotConfig[] {
         appSecret,
         defaultCliId: bot.defaultCli,
         systemPrompt: bot.systemPrompt,
+        // 优先级：bot 自己的 workspace > CLI_WORKDIR > CLAUDE_WORKDIR（旧变量名，兼容保留）> 当前目录
+        workspaceDir: resolveWorkspacePath(
+          bot.workspace ?? env.CLI_WORKDIR ?? env.CLAUDE_WORKDIR ?? '.',
+          baseDirectory,
+        ),
       };
     });
   if (configs.length === 0) throw new Error("至少需要启用一个 bot");

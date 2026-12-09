@@ -18,6 +18,10 @@ import { JsonSessionStore } from "./core/session-store.js";
 import { TaskProgressTracker } from "./core/task-progress.js";
 import { requestTaskAbort, type ActiveRun } from "./core/task-abort.js";
 import {
+  ensureWorkspaceDirectory,
+  resolveWorkspacePath,
+} from "./core/workspace.js";
+import {
   buildBotPrompt,
   loadBotConfigs,
   type BotConfig,
@@ -27,17 +31,26 @@ import { getCliAdapter, listCliAdapters } from "./cli/registry.js";
 import type { CliAdapter } from "./cli/types.js";
 import { runCli } from "./cli/runner.js";
 
-const cliWorkdir = resolve(
-  process.env.CLI_WORKDIR ?? process.env.CLAUDE_WORKDIR ?? process.cwd(),
-);
-
 const botConfigPath = resolve(
   process.env.BOTS_CONFIG ?? join("config", "bots.json"),
 );
 const botConfigs = await loadBotConfigs(botConfigPath);
 
+// 启动时校验每个 bot 的默认工作目录，配置错误直接启动失败，不拖到第一条任务才暴露
+await Promise.all(
+  botConfigs.map((config) => ensureWorkspaceDirectory(config.workspaceDir)),
+);
+// botId → 默认工作目录，供会话存储迁移旧数据时使用
+const defaultWorkspaces = Object.fromEntries(
+  botConfigs.map((config) => [config.id, config.workspaceDir]),
+);
+
 const sessions = await SessionManager.open({
-  store: new JsonSessionStore(join("data", "sessions.json"), botConfigs[0]?.id),
+  store: new JsonSessionStore(
+    join("data", "sessions.json"),
+    botConfigs[0]?.id,
+    defaultWorkspaces,
+  ),
 });
 
 const activeRuns = new Map<string, ActiveRun>();
@@ -48,19 +61,18 @@ console.log(
   `[配置] 已注册 ${botConfigs.length} 个 bot，已恢复 ${sessions.size} 个会话`,
 );
 for (const adapter of listCliAdapters()) {
-  console.log(
-    `[CLI] id=${adapter.id} command=${adapter.command} cwd=${cliWorkdir}`,
-  );
+  console.log(`[CLI] id=${adapter.id} command=${adapter.command}`)
 }
 for (const config of botConfigs) {
   console.log(
-    `[Bot ${config.id.toUpperCase()}] default_cli=${config.defaultCliId}`,
+    `[Bot ${config.id.toUpperCase()}] default_cli=${config.defaultCliId} workspace=${config.workspaceDir}`,
   );
 }
 
 function executeCli(
   adapter: CliAdapter,
   prompt: string,
+  workspaceDir: string,
   sessionId: string | undefined,
   signal: AbortSignal,
   onEvent: Parameters<typeof runCli>[0]["onEvent"],
@@ -68,7 +80,7 @@ function executeCli(
   return runCli({
     adapter,
     prompt,
-    cwd: cliWorkdir,
+    cwd: workspaceDir,
     sessionId,
     signal,
     onEvent,
@@ -91,6 +103,7 @@ function formatSessionStatus(session: Session, botId: string): string {
     `状态：${STATUS_LABELS[session.status]}`,
     `执行引擎：${adapter.displayName}`,
     `CLI 会话：${session.cliSessionId ?? "(尚未建立)"}`,
+    `工作目录：${session.workspaceDir}`,
     `话题：${session.threadId}`,
     `更新时间：${session.updatedAt}`,
   ].join("\n");
@@ -137,6 +150,7 @@ async function startConfiguredBot(config: BotConfig): Promise<void> {
     onMessage: async (msg, bot) => {
       const resolved = resolveMentions(msg.text, msg.mentions);
       const hasThread = !!msg.threadId || !!msg.rootId;
+            const command = parseCommand(resolved);
       const cliRequest = parseCliRequest(resolved);
       if (cliRequest && !cliRequest.prompt) {
         await bot.reply(
@@ -148,11 +162,19 @@ async function startConfiguredBot(config: BotConfig): Promise<void> {
       }
 
       // 解析会话
-      const { session, isNew } = await sessions.resolve(
+      const resolvedSession = await sessions.resolve(
         msg,
         cliRequest?.cliId ?? config.defaultCliId,
         config.id,
+        config.workspaceDir,
       );
+      let { session } = resolvedSession;
+      const { isNew } = resolvedSession;
+      // 新话题第一条就是斜杠命令（如先 /cd 再派任务）时不会执行 CLI，
+      // 直接转为 idle，否则会话卡在 creating，后续追问会被拦成"正在准备"
+      if (command && isNew && session.status === 'creating') {
+        session = await sessions.transition(session.id, 'idle');
+      }
       const cliAdapter = getCliAdapter(session.cliId);
 
       // 构建机器人提示词, 当前 bot 的角色说明放到用户任务前面
@@ -182,12 +204,13 @@ async function startConfiguredBot(config: BotConfig): Promise<void> {
       }
 
 
-      const command = parseCommand(resolved);
       if (command?.name === "help") {
         await bot.reply(
           msg.messageId,
           [
             "/status 查看当前会话",
+            '/cd 查看当前工作目录',
+            '/cd <目录> 切换当前话题的工作目录',
             "/close 关闭当前会话",
             "/help 查看命令",
             "/claude <任务> 新话题使用 Claude Code",
@@ -199,6 +222,50 @@ async function startConfiguredBot(config: BotConfig): Promise<void> {
       }
       if (command?.name === "status") {
         await bot.reply(msg.messageId, formatSessionStatus(session, config.id), hasThread);
+        return;
+      }
+      // /cd：不带参数时查看当前目录；带参数时切换当前话题的工作目录
+      if (command?.name === 'cd') {
+        if (!command.path) {
+          await bot.reply(
+            msg.messageId,
+            `当前工作目录：${session.workspaceDir}`,
+            hasThread,
+          );
+          return;
+        }
+        // 任务运行中不能换目录，否则正在跑的 CLI 和会话记录的目录会不一致
+        if (session.status === 'active') {
+          await bot.reply(
+            msg.messageId,
+            '当前任务仍在执行，结束后再切换工作目录。',
+            hasThread,
+          );
+          return;
+        }
+        try {
+          // 相对路径基于当前话题的工作目录解析，行为和 shell 的 cd 一致
+          const workspaceDir = resolveWorkspacePath(
+            command.path,
+            session.workspaceDir,
+          );
+          await ensureWorkspaceDirectory(workspaceDir);
+          const changed = workspaceDir !== session.workspaceDir;
+          await sessions.setWorkspaceDir(session.id, workspaceDir);
+          await bot.reply(
+            msg.messageId,
+            changed
+              ? `工作目录已切换到：${workspaceDir}\n下一条任务会在这里建立新的 CLI 会话。`
+              : `当前工作目录已经是：${workspaceDir}`,
+            hasThread,
+          );
+        } catch (error) {
+          await bot.reply(
+            msg.messageId,
+            `无法切换工作目录：${(error as Error).message}`,
+            hasThread,
+          );
+        }
         return;
       }
       if (command?.name === "close") {
@@ -330,7 +397,7 @@ async function startConfiguredBot(config: BotConfig): Promise<void> {
       progressHeartbeat.unref();
 
       // 让事件回调尽快返回，Claude Code 在后台继续执行。
-      void executeCli(cliAdapter, prompt, session.cliSessionId, run.signal, (event) => {
+      void executeCli(cliAdapter, prompt, session.workspaceDir, session.cliSessionId, run.signal, (event) => {
         if (
           event.type !== "tool_start" &&
           event.type !== "tool_end" &&
