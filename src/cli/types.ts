@@ -2,6 +2,20 @@ export type CliId = "claude" | "codex";
 
 export type CliPromptInput = "argument" | "stdin";
 
+export type CliCompactPlan =
+  | {
+      protocol: 'claude-stream-json';
+      command: string;
+      args: string[];
+      prompt: string;
+    }
+  | {
+      protocol: 'codex-app-server';
+      command: string;
+      args: string[];
+      sessionId: string;
+    };
+
 // Windows 上 prompt 必须走 stdin（避免 cmd 对命令行参数转义/乱码），其他平台直接走参数。
 export function promptInputForPlatform(platform: NodeJS.Platform): CliPromptInput {
   return platform === "win32" ? "stdin" : "argument";
@@ -46,6 +60,7 @@ export interface CliAdapter {
   readonly displayName: string;
   buildArgs(prompt: string, promptInput: CliPromptInput): string[];
   buildResumeArgs(prompt: string, sessionId: string, promptInput: CliPromptInput): string[];
+  buildCompactPlan(sessionId: string, instructions?: string): CliCompactPlan;
   parseEvents(line: string): CliEvent[];
 }
 
@@ -56,4 +71,10 @@ export interface CliRunResult {
   answer: string;
   sessionId?: string;
   stats?: CliRunStats;
+}
+
+export interface CliSessionSummary {
+  id: string;
+  title: string;
+  updatedAt: string;
 }

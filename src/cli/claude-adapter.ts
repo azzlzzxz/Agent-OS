@@ -136,6 +136,19 @@ export class ClaudeAdapter implements CliAdapter {
     return ["--resume", sessionId, ...outputArgs(prompt)];
   }
 
+  buildCompactPlan(sessionId: string, instructions?: string) {
+    const command = instructions?.trim()
+      ? `/compact ${instructions.trim()}`
+      : '/compact';
+    return {
+      protocol: 'claude-stream-json' as const,
+      command: this.command,
+      // prompt 走 stdin（`-p -`），runClaudeCompact 需要这份文本写入子进程。
+      prompt: command,
+      args: this.buildResumeArgs(command, sessionId),
+    };
+  }
+
   parseEvent(line: string): CliEvent | undefined {
     return this.parseEvents(line)[0];
   }
