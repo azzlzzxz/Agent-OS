@@ -10,6 +10,7 @@ export interface BotConfig {
   defaultCliId: CliId;
   systemPrompt: string;
   workspaceDir: string; // 已解析的绝对路径，作为该 bot 新话题的默认工作目录
+  reviewBy?: string;
 }
 
 type Environment = Record<string, string | undefined>;
@@ -27,6 +28,10 @@ const BotSchema = z.object({
   // 可选，相对路径基于 parseBotConfigs 的 baseDirectory 解析
   workspace: z.string().trim().min(1).optional(),
   systemPrompt: z.string().trim().optional().default(""),
+  reviewBy: z
+    .string()
+    .regex(/^[a-z0-9][a-z0-9_-]{0,31}$/)
+    .optional(),
   enabled: z.boolean().optional().default(true),
 });
 
@@ -70,6 +75,7 @@ export function parseBotConfigs(
         appSecret,
         defaultCliId: bot.defaultCli,
         systemPrompt: bot.systemPrompt,
+        reviewBy: bot.reviewBy,
         // 优先级：bot 自己的 workspace > CLI_WORKDIR > CLAUDE_WORKDIR（旧变量名，兼容保留）> 当前目录
         workspaceDir: resolveWorkspacePath(
           bot.workspace ?? env.CLI_WORKDIR ?? env.CLAUDE_WORKDIR ?? '.',
@@ -78,6 +84,17 @@ export function parseBotConfigs(
       };
     });
   if (configs.length === 0) throw new Error("至少需要启用一个 bot");
+  const enabledIds = new Set(configs.map((config) => config.id));
+  for (const config of configs) {
+    if (config.reviewBy && !enabledIds.has(config.reviewBy)) {
+      throw new Error(
+        `bot ${config.id} 的 reviewBy 指向未启用的 bot: ${config.reviewBy}`,
+      );
+    }
+    if (config.reviewBy === config.id) {
+      throw new Error(`bot ${config.id} 不能把自己配置为 reviewBy`);
+    }
+  }
   return configs;
 }
 
