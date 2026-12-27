@@ -11,6 +11,7 @@ export interface BotConfig {
   systemPrompt: string;
   workspaceDir: string; // 已解析的绝对路径，作为该 bot 新话题的默认工作目录
   reviewBy?: string;
+  collaborationMaxRounds: number;
 }
 
 type Environment = Record<string, string | undefined>;
@@ -32,6 +33,7 @@ const BotSchema = z.object({
     .string()
     .regex(/^[a-z0-9][a-z0-9_-]{0,31}$/)
     .optional(),
+  collaborationMaxRounds: z.number().int().min(1).max(4).optional().default(2),
   enabled: z.boolean().optional().default(true),
 });
 
@@ -76,6 +78,7 @@ export function parseBotConfigs(
         defaultCliId: bot.defaultCli,
         systemPrompt: bot.systemPrompt,
         reviewBy: bot.reviewBy,
+        collaborationMaxRounds: bot.collaborationMaxRounds,
         // 优先级：bot 自己的 workspace > CLI_WORKDIR > CLAUDE_WORKDIR（旧变量名，兼容保留）> 当前目录
         workspaceDir: resolveWorkspacePath(
           bot.workspace ?? env.CLI_WORKDIR ?? env.CLAUDE_WORKDIR ?? '.',
