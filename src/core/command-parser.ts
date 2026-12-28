@@ -1,16 +1,16 @@
 import type { CliId } from "../cli/types.js";
 
 // 斜杠命令：/cd 可带路径参数（不带时表示查看当前目录），其余命令无参数
-export type SlashCommand =
-  | { name: 'close' | 'status' | 'help' | 'new' | 'resume' }
+export type SlashCommand = 
+  | { name: 'close' | 'status' | 'help' | 'new' | 'resume' | 'team' }
   | { name: 'compact'; instructions?: string }
   | { name: 'cd'; path?: string };
 
-const COMMAND_RE = /^(?:@.+\s+)?\/(close|status|help|new|resume)\s*$/;
+const COMMAND_RE = /^(?:@.+?\s+)?\/(close|status|help|new|resume|team)\s*$/;
 // 匹配 "/cd" 或 "/cd <路径>"，允许前面带一个 @bot；路径非贪婪捕获，去掉末尾空白
-const CD_RE = /^(?:@\S+\s+)?\/cd(?:\s+([\s\S]+?))?\s*$/;
-const COMPACT_RE = /^(?:@\S+\s+)?\/compact(?:\s+([\s\S]+?))?\s*$/;
-const CLI_REQUEST_RE = /^(?:@\S+\s+)?\/(claude|codex)(?:\s+([\s\S]*))?$/;
+const CD_RE = /^(?:@.+?\s+)?\/cd(?:\s+([\s\S]+?))?\s*$/;
+const COMPACT_RE = /^(?:@.+?\s+)?\/compact(?:\s+([\s\S]+?))?\s*$/;
+const CLI_REQUEST_RE = /^(?:@.+?\s+)?\/(claude|codex)(?:\s+([\s\S]*))?$/;
 
 export function parseCommand(text: string): SlashCommand | undefined {
   const value = text.trim();
@@ -27,7 +27,7 @@ export function parseCommand(text: string): SlashCommand | undefined {
   const match = COMMAND_RE.exec(value);
   if (!match) return undefined;
   return {
-    name: match[1] as 'close' | 'status' | 'help' | 'new' | 'resume',
+    name: match[1] as 'close' | 'status' | 'help' | 'new' | 'resume' | 'team',
   };
 }
 

@@ -8,10 +8,17 @@ export interface BotConfig {
   appId: string;
   appSecret: string;
   defaultCliId: CliId;
+  role: string;
+  skills: string[];
   systemPrompt: string;
   workspaceDir: string; // 已解析的绝对路径，作为该 bot 新话题的默认工作目录
   reviewBy?: string;
   collaborationMaxRounds: number;
+}
+
+export interface AgentOsConfig {
+  teamLeaderId: string;
+  bots: BotConfig[];
 }
 
 type Environment = Record<string, string | undefined>;
@@ -26,6 +33,11 @@ const BotSchema = z.object({
   appIdEnv: z.string().regex(/^[A-Z_][A-Z0-9_]*$/),
   appSecretEnv: z.string().regex(/^[A-Z_][A-Z0-9_]*$/),
   defaultCli: z.enum(["claude", "codex"]),
+  role: z.string().trim().min(1),
+  skills: z
+    .array(z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/))
+    .optional()
+    .default([]),
   // 可选，相对路径基于 parseBotConfigs 的 baseDirectory 解析
   workspace: z.string().trim().min(1).optional(),
   systemPrompt: z.string().trim().optional().default(""),
@@ -33,11 +45,14 @@ const BotSchema = z.object({
     .string()
     .regex(/^[a-z0-9][a-z0-9_-]{0,31}$/)
     .optional(),
-  collaborationMaxRounds: z.number().int().min(1).max(4).optional().default(2),
+  collaborationMaxRounds: z.number().int().min(1).max(32).optional().default(16),
   enabled: z.boolean().optional().default(true),
 });
 
 const BotConfigFileSchema = z.object({
+  teamLeader: z
+    .string()
+    .regex(/^[a-z0-9][a-z0-9_-]{0,31}$/),
   bots: z.array(BotSchema).min(1),
 });
 
@@ -48,11 +63,11 @@ const BotConfigFileSchema = z.object({
  * @param baseDirectory 相对工作目录的解析基准，默认当前进程目录
  * @returns 已启用的 bot 配置
  */
-export function parseBotConfigs(
+export function parseAgentOsConfig(
   input: unknown,
   env: Environment,
   baseDirectory = process.cwd(),
-): BotConfig[] {
+): AgentOsConfig {
   const parsed = BotConfigFileSchema.parse(input);
   const ids = new Set<string>();
   for (const bot of parsed.bots) {
@@ -76,6 +91,8 @@ export function parseBotConfigs(
         appId,
         appSecret,
         defaultCliId: bot.defaultCli,
+        role: bot.role,
+        skills: [...new Set(bot.skills)],
         systemPrompt: bot.systemPrompt,
         reviewBy: bot.reviewBy,
         collaborationMaxRounds: bot.collaborationMaxRounds,
@@ -88,6 +105,9 @@ export function parseBotConfigs(
     });
   if (configs.length === 0) throw new Error("至少需要启用一个 bot");
   const enabledIds = new Set(configs.map((config) => config.id));
+  if (!enabledIds.has(parsed.teamLeader)) {
+    throw new Error(`teamLeader 指向未启用的 bot: ${parsed.teamLeader}`);
+  }
   for (const config of configs) {
     if (config.reviewBy && !enabledIds.has(config.reviewBy)) {
       throw new Error(
@@ -98,13 +118,23 @@ export function parseBotConfigs(
       throw new Error(`bot ${config.id} 不能把自己配置为 reviewBy`);
     }
   }
-  return configs;
+  return { teamLeaderId: parsed.teamLeader, bots: configs };
 }
 
-export async function loadBotConfigs(
+export function parseBotConfigs(
+  input: unknown,
+  env: Environment,
+  baseDirectory = process.cwd(),
+): BotConfig[] {
+  return parseAgentOsConfig(input, env, baseDirectory).bots;
+}
+
+
+export async function loadAgentOsConfig(
   filePath: string,
   env: Environment = process.env,
-): Promise<BotConfig[]> {
+  baseDirectory = process.cwd(),
+): Promise<AgentOsConfig> {
   let content: string;
   try {
     content = await readFile(filePath, "utf8");
@@ -118,14 +148,32 @@ export async function loadBotConfigs(
   }
 
   try {
-    return parseBotConfigs(JSON.parse(content), env);
+    return parseAgentOsConfig(JSON.parse(content), env, baseDirectory);
   } catch (error) {
     throw new Error(`bot 配置文件格式错误: ${(error as Error).message}`);
   }
 }
 
-export function buildBotPrompt(systemPrompt: string, prompt: string): string {
-  const role = systemPrompt.trim();
-  if (!role) return prompt;
-  return `角色：${role}\n\n任务：${prompt}`;
+export async function loadBotConfigs(
+  filePath: string,
+  env: Environment = process.env,
+  baseDirectory = process.cwd(),
+): Promise<BotConfig[]> {
+  return (await loadAgentOsConfig(filePath, env, baseDirectory)).bots;
+}
+
+export function buildBotPrompt(
+  config: Pick<BotConfig, 'role' | 'skills' | 'systemPrompt'>,
+  prompt: string,
+  teamContext = '',
+): string {
+  return [
+    `你的角色：${config.role}`,
+    config.systemPrompt.trim(),
+    teamContext.trim(),
+    config.skills.length > 0
+      ? `本次任务必须按项目 Skill 执行：${config.skills.map((skill) => `$${skill}`).join('、')}`
+      : '',
+    `当前任务：${prompt}`,
+  ].filter(Boolean).join('\n\n');
 }
